@@ -232,7 +232,7 @@ async def run(s, data, events, meters, source, stage, prompts, buffers):
         data["bytes"] = await rpc(8, "online_verify")
         assert all(t["errors"] == 0 for t in data["bytes"])
     mark("cache", True)
-    if not drain:
+    if not drain and handoff != "async_lease":
         await retire(s, source, old, ids, data, events)
     mark("retire_gate" if handoff else "retired")
     data["memory_pre_resume"] = meters.sample()
@@ -240,6 +240,9 @@ async def run(s, data, events, meters, source, stage, prompts, buffers):
     mark("publish")
     await all_ports(s, target, "resume")
     mark("resumed")
+    cleanup = None
+    if handoff == "async_lease":
+        cleanup = asyncio.create_task(retire(s, source, old, ids, data, events))
     if prepare:
         activated = await events.wait(target, "dst", "activated")
         assert all(
@@ -252,6 +255,8 @@ async def run(s, data, events, meters, source, stage, prompts, buffers):
     await events.wait(target, "dst", "step")
     mark("step")
     if handoff in LEASES and os.environ.get("CHECK_BYTES"):
+        if cleanup is not None:
+            await cleanup
         data["early_reset"] = await all_ports(s, source, "reset_prefix_cache")
         assert not any(row["success"] for row in data["early_reset"])
     if replay:
@@ -275,6 +280,8 @@ async def run(s, data, events, meters, source, stage, prompts, buffers):
             assert not any(item["errors"]), item
     if handoff:
         mark("readers_closed")
+        if cleanup is not None:
+            await cleanup
         await release_source(s, source, ids, data)
     await reset(s, target)
     if os.environ.get("CHECK_WEIGHTS"):

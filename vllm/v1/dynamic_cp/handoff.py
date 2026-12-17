@@ -8,7 +8,7 @@ import weakref
 from pathlib import Path
 from time import monotonic
 
-LEASES = ("sync_lease",)
+LEASES = ("sync_lease", "async_lease")
 MODES = ("inline", "shared", *LEASES)
 
 
