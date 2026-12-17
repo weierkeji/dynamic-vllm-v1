@@ -103,6 +103,8 @@ def plan(w, r):
         "clone": vm.make(clone),
         "serial4": [vm.make(g) for g in (shuffle, shared, forward)],
         "serial8": [vm.make(g) for g in (restore, back)],
+        "copy4": vm.make(shuffle + shared + forward),
+        "copy8": vm.make(restore + back),
     }
     assert volume(clone) + volume(send + shared + forward) == sum(n for _, n in seen)
     w.plan_stats = dict(
@@ -170,9 +172,9 @@ def run(w, cp, r, op, **kw):
     elif op == "bind":
         assert cp == 4
         data = bind(w, r, **kw)
-    elif op in ("serial4", "serial8"):
+    elif op in ("copy4", "copy8", "serial4", "serial8"):
         assert cp == 8
-        if op == "serial4":
+        if op in ("copy4", "serial4"):
             vm.call("run", w.online_plans["clone"])
             dist.barrier(group=get_pcp_group().device_group)
         tasks = w.online_plans[op]
