@@ -46,7 +46,13 @@ class OnlineScheduler(FixedBatchScheduler):
         return result
 
     def finish_requests(self, *args, **kwargs):
+        cohort = self.active
+        tracked = bool(cohort and cohort.cfg.get("retirement") and self.running)
+        if tracked:
+            cohort.before_retire(self)
         result = super().finish_requests(*args, **kwargs)
         if not self.running and not self.waiting:
+            if tracked:
+                cohort.after_retire(self)
             self.active = None
         return result

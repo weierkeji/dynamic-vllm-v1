@@ -128,6 +128,7 @@ def start(cp, port, rep=0):
         "--long-prefill-token-threshold",
         "512",
     ]
+    args += ["--middleware", "vllm.v1.dynamic_cp.prompt_store.LocalPrompts"]
     log = node / f"serve-{port}-{time.time_ns()}.log"
     with log.open("w") as fd:
         p = subprocess.Popen(

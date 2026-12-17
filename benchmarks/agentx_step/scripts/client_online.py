@@ -14,7 +14,7 @@ from time import monotonic as now
 from uuid import uuid4
 
 import ctrl
-from aiohttp import ClientSession, ClientTimeout
+from aiohttp import ClientSession, ClientTimeout, TCPConnector
 
 work = Path(os.environ["WORK"])
 node = ctrl.node
@@ -31,6 +31,8 @@ async def api(session, port, path, body, key=None):
         result = await res.json()
         if res.status != 200:
             raise ValueError((path, res.status))
+        if path.endswith("/completions"):
+            result["post_bytes"] = int(res.request_info.headers["Content-Length"])
         return result
 
 
@@ -97,29 +99,30 @@ class Events:
             path.unlink()
 
 
-async def infer(s, port, ids, rid, output):
-    response = await api(
-        s,
-        port,
-        "v1/completions",
-        dict(
-            model="glm-flash",
-            prompt=ids,
-            add_special_tokens=False,
-            temperature=0,
-            ignore_eos=True,
-            max_tokens=output,
-            cache_salt=rid,
-            return_token_ids=True,
-            logprobs=5,
-        ),
-        rid,
+async def infer(s, port, ids, rid, output, digest=None):
+    body = dict(
+        model="glm-flash",
+        add_special_tokens=False,
+        temperature=0,
+        ignore_eos=True,
+        max_tokens=output,
+        cache_salt=rid,
+        return_token_ids=True,
+        logprobs=5,
     )
+    if digest is None:
+        body["prompt"] = ids
+        path = "v1/completions"
+    else:
+        body["prompt_sha256"] = digest
+        path = "agentx/completions"
+    response = await api(s, port, path, body, rid)
     choice = response["choices"][0]
     probs = choice.get("logprobs") or {}
     return dict(
         rid=rid,
         port=port,
+        post_bytes=response["post_bytes"],
         end=now(),
         reason=choice["finish_reason"],
         tokens=choice.get("token_ids"),
@@ -142,13 +145,19 @@ def enqueue(
     stop=0,
     source=False,
     drain=False,
+    store=None,
+    retirement=None,
     output=8,
 ):
+    def digest(i):
+        if store is None:
+            return hashlib.sha256(array("I", prompts[i])).hexdigest()
+        if source:
+            return store.publish(ids[i], prompts[i])
+        return store.digests[ids[i]]
+
     for j, port in enumerate(ports[cp]):
-        hashes = {
-            ids[i]: hashlib.sha256(array("I", prompts[i])).hexdigest()
-            for i in range(j, len(prompts), len(ports[cp]))
-        }
+        hashes = {ids[i]: digest(i) for i in range(j, len(prompts), len(ports[cp]))}
         dump(
             work / f"run-{port}",
             dict(
@@ -160,11 +169,19 @@ def enqueue(
                 prepare=prepare,
                 source=source,
                 drain=drain,
+                retirement=retirement,
             ),
         )
     return [
         asyncio.create_task(
-            infer(s, ports[cp][i % len(ports[cp])], tokens, ids[i], output)
+            infer(
+                s,
+                ports[cp][i % len(ports[cp])],
+                tokens,
+                ids[i],
+                output,
+                store.digests[ids[i]] if store is not None and not source else None,
+            )
         )
         for i, tokens in enumerate(prompts)
     ]
@@ -189,7 +206,9 @@ async def reset(s, cp):
 
 async def reference(cp, tag):
     async with ClientSession(
-        timeout=ClientTimeout(total=1200), read_bufsize=1 << 21
+        connector=TCPConnector(force_close=True),
+        timeout=ClientTimeout(total=1200),
+        read_bufsize=1 << 21,
     ) as s:
         data = await samples(s, cp)
         if tag.startswith("smoke"):
