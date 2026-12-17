@@ -157,7 +157,7 @@ coverage==7.10.6
     # via pytest-cov
 cramjam==2.9.0
     # via fastparquet
-cryptography==50.0.1
+cryptography==51.0.1
     # via
     #   -r requirements/test/cuda.in
     #   azure-identity
