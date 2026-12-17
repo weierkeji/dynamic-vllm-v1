@@ -1,0 +1,92 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+"""Release the armed cohort and let every request finish."""
+
+import hashlib
+import json
+import os
+import socket
+from array import array
+from pathlib import Path
+from time import monotonic
+
+from vllm.v1.core.sched.interface import PauseState
+
+
+class Cohort:
+    def __init__(self, config):
+        self.port = int(os.environ["PORT"])
+        self.folder = Path(os.environ["WORK"])
+        self.path = str(self.folder / "switch.sock")
+        self.cfg = config
+        self.cut = config["cut"]
+        self.prefix = config["prefix"]
+        self.track = {}
+        self.first = None
+        self.count = 0
+        self.totals = {}
+
+    def emit(self, event, wait=False, **data):
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sock:
+            if wait:
+                sock.settimeout(180)
+                sock.bind(f"{self.path}.{self.port}")
+            try:
+                message = dict(
+                    port=self.port,
+                    event=event,
+                    now=monotonic(),
+                    label=self.cfg["label"],
+                    **data,
+                )
+                sock.sendto(json.dumps(message).encode(), self.path)
+                if wait:
+                    assert sock.recv(16) == b"release"
+            finally:
+                if wait:
+                    os.unlink(f"{self.path}.{self.port}")
+
+    def admit(self, scheduler):
+        reqs = list(scheduler.waiting)
+        assert len(reqs) == len(self.cfg["ids"]) and not scheduler.running
+        hashes = {}
+        if self.cfg["gate"]:
+            scheduler.set_pause_state(PauseState.PAUSED_ALL)
+        for req in reqs:
+            (key,) = [k for k in self.cfg["ids"] if k in req.request_id]
+            self.track[req.request_id] = key
+            self.totals[key] = 0
+            hashes[key] = hashlib.sha256(array("I", req.prompt_token_ids)).hexdigest()
+            assert hashes[key] == self.cfg["ids"][key]
+        assert not self.prefix
+        self.emit(
+            "admit",
+            hashes=hashes,
+            table={},
+        )
+
+    def issue(self, scheduler, out, paused):
+        self.count += 1
+        for rid, size in out.num_scheduled_tokens.items():
+            self.totals[self.track[rid]] += size
+        if self.count == 1:
+            self.first = out
+            start = {
+                self.track[r.req_id]: r.num_computed_tokens
+                for r in out.scheduled_new_reqs
+            }
+            self.emit("first", start=start)
+        if not self.cut:
+            return
+        if all(r.num_computed_tokens == self.cut for r in scheduler.running):
+            assert len(out.num_scheduled_tokens) == len(self.track)
+            assert self.cfg["source"] and self.cfg["drain"]
+            self.emit("armed", wait=True)
+            self.cut = 0
+
+    def commit(self, scheduler, out):
+        if self.first is out:
+            self.emit("step")
+            self.first = None
+        if not scheduler.running and not scheduler.waiting:
+            self.emit("done", steps=self.count, totals=self.totals)
