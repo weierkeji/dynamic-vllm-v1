@@ -227,6 +227,10 @@ def run(w, cp, r, op, **kw):
     elif op == "bind":
         assert cp == 4
         data = bind(w, r, **kw)
+    elif op == "mapping_state":
+        assert cp == 4
+        active = w.ax_bindings if getattr(w, "ax_bound", False) else ()
+        data = dict(mappings=len(active), mapped_bytes=sum(row[1] for row in active))
     elif op in ("copy4", "alias4", "copy8", "alias8", "serial4", "serial8"):
         assert cp == 8
         if op in ("copy4", "serial4"):

@@ -96,7 +96,7 @@ async def release_source(s, cp, ids, data):
             data["destroyed"].update(json.loads(path.read_bytes()))
 
 
-async def run(s, data, events, meters, source, stage, prompts, buffers):
+async def run(s, data, events, meters, source, stage, prompts, buffers, *, resident):
     target = 12 - source
     mode, method, move, background = STAGES[stage]
     drain, replay = mode == "request", stage == 1
@@ -120,6 +120,7 @@ async def run(s, data, events, meters, source, stage, prompts, buffers):
         move=move,
         prepare=prepare,
         handoff=handoff,
+        resident=resident,
         ids=ids,
         target_ids=target_ids,
         lengths=list(map(len, prompts)),
@@ -174,7 +175,7 @@ async def run(s, data, events, meters, source, stage, prompts, buffers):
     data["shared_bytes"] = buffers.nbytes
     data["shared_write_ms"] = buffers.write_seconds * 1000
     await events.wait(source, "src", "step")
-    if background and source == 8:
+    if background and source == 8 and not resident:
         mark("background")
         data["binding"] = await rpc(4, "online_bind", mode=method)
         mark("prepared")
@@ -209,7 +210,7 @@ async def run(s, data, events, meters, source, stage, prompts, buffers):
         data["binding"] = await rpc(4, "online_bind", mode=method)
     mark("bound")
     data["weight_ops"] = await change(target, method)
-    if source == 4:
+    if source == 4 and not resident:
         data["detach"] = await rpc(4, "unbind")
     mark("weights", True)
     if tasks is None:
@@ -289,7 +290,7 @@ async def run(s, data, events, meters, source, stage, prompts, buffers):
         assert all(t["mismatch"] == 0 for t in data["check"])
 
 
-async def main(label, source, actions):
+async def main(label, source, actions, *, resident=False):
     if not label.replace("_", "").isalnum() or source not in (4, 8):
         raise ValueError("Invalid experiment label or source")
     async with ClientSession(
@@ -322,6 +323,7 @@ async def main(label, source, actions):
                             stage,
                             prompts,
                             buffers,
+                            resident=resident,
                         )
                         if question:
                             data["retrieval"] = verify(data["results"])
