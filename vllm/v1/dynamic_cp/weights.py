@@ -12,6 +12,50 @@ import torch.distributed as dist
 from vllm.distributed import get_pcp_group
 
 from . import vm, weight_regions, weight_storage
+from .layout import MIXED
+
+
+def buckets(r):
+    group = next(row for row in MIXED if r in row)
+    return [v // 2 for v in group]
+
+
+@torch.inference_mode()
+def permute(w, r):
+    order = buckets(r)
+    if order == list(range(4)):
+        return {}
+    pg = get_pcp_group().device_group
+    me = dist.get_rank(pg)
+    assert order[me] == r // 2
+    dist.barrier(group=pg)
+    perm = torch.tensor(order, device="cuda")
+    count = 0
+    for model in (w.model_runner.model, w.model_runner.speculator.model):
+        for name, t in model.named_parameters():
+            if ".mlp.gate." in name:
+                assert t.shape[0] == 288
+                rows = t.view(4, -1)
+                rows.copy_(rows.index_select(0, perm))
+                count += 1
+            if ".mlp.experts.routed_experts." in name:
+                assert t.shape[0] == 72 and t.is_contiguous()
+                if order[me] != me:
+                    data = t.view(torch.uint8)
+                    scratch = torch.empty_like(data)
+                    handles = dist.batch_isend_irecv(
+                        [
+                            dist.P2POp(dist.isend, data, order.index(me), pg),
+                            dist.P2POp(dist.irecv, scratch, order[me], pg),
+                        ]
+                    )
+                    for h in handles:
+                        h.wait()
+                    data.copy_(scratch)
+    torch.accelerator.synchronize()
+    torch.accelerator.empty_cache()
+    assert count == 86, count
+    return dict(order=order, gates=count)
 
 
 def pool(w, r):
@@ -75,7 +119,13 @@ def plan(w, r):
             send.append((a, y, b))
             shuffle.append((x, old[key], b))
         elif b == n:
-            shared.append((a, x, b))
+            if ".mlp.gate." in key:
+                assert shape[0] == 288
+                block = n // 4
+                for j, rank in enumerate(buckets(r)):
+                    shared.append((a + rank * block, x + j * block, block))
+            else:
+                shared.append((a, x, b))
         elif shape == [3336, 4096]:
             assert target == [6416, 4096]
             src = dst = 0
@@ -149,7 +199,10 @@ def bind(w, r, mode):
 def run(w, cp, r, op, **kw):
     start = monotonic()
     data = {}
-    if op == "free":
+    if op == "permute":
+        assert cp == 4
+        data = permute(w, r)
+    elif op == "free":
         torch.accelerator.synchronize()
         torch.accelerator.empty_cache()
     elif op == "ws":

@@ -254,6 +254,13 @@ class Glm5NextLinearAttention(GatedDeltaNetAttention):
                     "KDA PCP group size disagrees with the model configuration"
                 )
             self.tp_rank, self.tp_size = self.kda_pcp_group.rank_in_group, size
+            extra = vllm_config.additional_config
+            if isinstance(extra, dict) and "glm5next_kda_head_order" in extra:
+                from vllm.v1.dynamic_cp.layout import kda_rank
+
+                self.tp_rank = kda_rank(
+                    self.tp_rank, size, extra["glm5next_kda_head_order"]
+                )
         self.head_dim = config.linear_head_dim
         self.use_pcp = vllm_config.parallel_config.prefill_context_parallel_size > 1
         self.num_heads = config.linear_num_heads
