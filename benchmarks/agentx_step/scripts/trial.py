@@ -153,7 +153,14 @@ async def run(s, data, events, meters, source, stage, prompts):
     if move:
         dst = ids_at(received, ids)
         dump(work / "movement.json", dict(source=source, old=src, new=dst))
+        checked = bool(os.environ.get("CHECK_BYTES"))
+        if stage in (8, 9) and checked:
+            data["oracle"] = await rpc(8, "online_move", mode="direct")
         data["cache"] = await rpc(8, "online_move", mode=move)
+        if stage in (8, 9):
+            data["views"] = await rpc(
+                target, "online_publish", mode=move, checked=checked
+            )
     if os.environ.get("CHECK_BYTES") and move in ("nccl", "direct"):
         data["bytes"] = await rpc(8, "online_verify")
         assert all(t["errors"] == 0 for t in data["bytes"])
@@ -183,6 +190,14 @@ async def run(s, data, events, meters, source, stage, prompts):
         for row, n in zip(data["results"], data["lengths"], strict=True)
     )
     await safe(target)
+    if stage in (8, 9):
+        data["consumed"] = await rpc(target, "online_close")
+        if target == 4:
+            data["release"] = await rpc(8, "online_release")
+        for item in data["consumed"]:
+            assert item["calls"]["advance"] == 1
+            assert item["seen"] == 24, item
+            assert not any(item["errors"]), item
     await reset(s, target)
     if os.environ.get("CHECK_WEIGHTS"):
         data["check"] = await rpc(target, "check")
