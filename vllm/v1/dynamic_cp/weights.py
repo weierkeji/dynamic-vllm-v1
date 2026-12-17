@@ -100,11 +100,13 @@ def plan(w, r):
         return sum(t[2] for t in rows)
 
     w.online_plans = {
-        "clone": vm.make(clone),
         "serial4": [vm.make(g) for g in (shuffle, shared, forward)],
         "serial8": [vm.make(g) for g in (restore, back)],
+        "clone": vm.make(clone),
         "copy4": vm.make(shuffle + shared + forward),
         "copy8": vm.make(restore + back),
+        "alias4": vm.make(send + shared + forward),
+        "alias8": vm.make(back),
     }
     assert volume(clone) + volume(send + shared + forward) == sum(n for _, n in seen)
     w.plan_stats = dict(
@@ -172,7 +174,7 @@ def run(w, cp, r, op, **kw):
     elif op == "bind":
         assert cp == 4
         data = bind(w, r, **kw)
-    elif op in ("copy4", "copy8", "serial4", "serial8"):
+    elif op in ("copy4", "alias4", "copy8", "alias8", "serial4", "serial8"):
         assert cp == 8
         if op in ("copy4", "serial4"):
             vm.call("run", w.online_plans["clone"])
