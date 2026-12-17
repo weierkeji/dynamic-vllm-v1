@@ -52,7 +52,7 @@ class Case(NamedTuple):
 
     @property
     def alias(self):
-        return self.name == "view"
+        return self.name in ("view", "recycle")
 
     @property
     def extra(self):
@@ -60,7 +60,9 @@ class Case(NamedTuple):
 
     def arrival(self, rank, i):
         """Destination of new remote pages for a split P4."""
-        return 2 * self.pairs + i
+        if i < self.window:
+            return 2 * self.pairs + i
+        return 2 * (i - self.window) + 1 - replica(MIXED, rank)
 
     def fragments(self, i):
         for k, kind in enumerate(KINDS):
@@ -87,8 +89,12 @@ class Case(NamedTuple):
                         dst = src
                     elif not self.reverse:
                         dst = View(d, self.arrival(d, i), 0)
-                    else:
+                    elif i < self.window:
                         dst = View(r, 2 * self.pairs + i, 0)
+                    else:
+                        # Reuse the released subranges of the previous P4 block.
+                        tag = 2 if kind == "tail" else 2 - bit(kind, r)
+                        dst = View(r, 2 * (i - self.window), tag)
                     yield kind, part, src, dst, r, s
 
 

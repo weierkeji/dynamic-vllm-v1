@@ -10,6 +10,9 @@ from time import monotonic
 
 import numpy as np
 import torch
+import torch.distributed as dist
+
+from vllm.distributed import get_pcp_group
 
 from . import vm
 from .cache_mapping import read
@@ -76,7 +79,7 @@ class Placement:
         self.source = data["source"]
         self.target = 12 - self.source
         n = len(self.old) // 2
-        self.case = Case(mode, self.source == 4, n, n)
+        self.case = Case(mode, self.source == 4, n, n if mode == "view" else 1)
         self.g = w.geometry
         self.routes = [[] for _ in range(n)]
         for i in range(n):
@@ -128,9 +131,12 @@ class Placement:
             if i % case.window == 0:
                 waves.append(plan)
         device = tensors(rows, torch.long)
+        group = get_pcp_group().device_group
         before = monotonic()
         for j, plan in enumerate(waves):
-            assert j == 0
+            if j:
+                # NCCL orders every overwrite after all readers of that wave.
+                dist.barrier(group=group)
             i = j * case.window
             launch(w, plan, device[i : i + case.window])
         torch.accelerator.synchronize()
