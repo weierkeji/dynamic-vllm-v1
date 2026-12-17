@@ -60,4 +60,4 @@ PY
 "$py" "$driver/ctrl.py" 8 online_open online_initialize
 "$py" "$driver/ctrl.py" 4 online_open
 "$py" "$driver/ctrl.py" 8 online_plan
-HANDOFF=async_lease "$py" "$driver/resident.py" held1
+AUDIT_STEPS=1 CANCEL_STEP=1 HANDOFF=async_lease "$py" "$driver/resident.py" skip1

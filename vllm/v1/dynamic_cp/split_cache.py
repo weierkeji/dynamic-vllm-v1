@@ -77,6 +77,7 @@ class Placement:
         self.old = data["old"]
         self.new = data["new"]
         self.source = data["source"]
+        self.prefix = data.get("prefix", 27648)
         self.target = 12 - self.source
         n = len(self.old) // 2
         self.case = Case(mode, self.source == 4, n, n if mode == "view" else 1)
@@ -161,6 +162,15 @@ class Placement:
             open_spare(w, self.rank, self.case, False)
         p = next(x for x in self.g.pages[self.target].values() if x.kind == "mla")
         stripe_count = p.rows // p.stripe
+        lane = (
+            self.rank
+            if self.target == 8
+            else MIXED[replica(MIXED, self.rank)].index(self.rank)
+        )
+        # Only completed stripes may be read through the old view. The
+        # continuation writes the rest of the last block in native storage.
+        assert self.prefix % 64 == 0
+        valid = len(range(lane, self.prefix // 64, self.target))
         stripes = np.zeros((p.blocks, stripe_count, 2), dtype=np.int64)
         rows = np.zeros((self.case.pairs, WIDTH), dtype=np.int64)
         plans = {}
@@ -180,6 +190,8 @@ class Placement:
                     for j in (3, 4, 5):
                         for t in range(18):
                             off = t if not dest_fmt else 2 * t + dest_fmt - 1
+                            if (j - 3) * stripe_count + off >= valid:
+                                continue
                             index = t if not dst.fmt else 2 * t + dst.fmt - 1
                             cp = 4 if dst.fmt else 8
                             view = stripes[target[j], off]
@@ -188,7 +200,7 @@ class Placement:
                             count += 1
             key = tuple(selector)
             plans.setdefault(key, []).append(i)
-        assert count == len(self.old) * 54
+        assert count == len(self.old) * valid // (8 // self.target)
         state = []
         failures = torch.zeros(1, device="cuda", dtype=torch.int64)
         for key, indices in plans.items():

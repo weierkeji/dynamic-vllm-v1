@@ -87,9 +87,9 @@ class Events:
         assert sorted(r["port"] for r in rows) == ports[cp]
         return rows
 
-    def release(self, cp):
+    def release(self, cp, *, cancel=False):
         for port in ports[cp]:
-            self.sock.sendto(b"release", f"{self.path}.{port}")
+            self.sock.sendto(b"cancel" if cancel else b"release", f"{self.path}.{port}")
 
     def __exit__(self, *args):
         self.listener.cancel()
@@ -145,6 +145,7 @@ def enqueue(
     stop=0,
     source=False,
     drain=False,
+    cancel=False,
     store=None,
     retirement=None,
     output=8,
@@ -169,6 +170,7 @@ def enqueue(
                 prepare=prepare,
                 source=source,
                 drain=drain,
+                cancel=cancel,
                 retirement=retirement,
             ),
         )

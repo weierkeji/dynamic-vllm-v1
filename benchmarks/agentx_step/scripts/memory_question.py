@@ -14,7 +14,7 @@ def decoder():
     )
 
 
-async def assemble(session, port):
+async def assemble(session, port, *, at_cut=False):
     tok = decoder()
     system = (
         "Find the six digits in the Blue Heron memo. Ignore the unrelated "
@@ -37,7 +37,11 @@ async def assemble(session, port):
             f"\nBLUE HERON MEMO. The six-digit record number is {code}. "
             f"Copy {code} exactly when asked for the Blue Heron number.\n"
         )
-        text = "".join(events[:300]) + memo + "".join(events[300:])
+        text = (
+            "".join(events)
+            if at_cut
+            else "".join(events[:300]) + memo + "".join(events[300:])
+        )
         text += "\nWhat is the six-digit record number for Blue Heron?"
         reply = await api(
             session,
@@ -52,10 +56,16 @@ async def assemble(session, port):
             ),
         )
         ids = reply["tokens"] + tok.encode("</think>\n\n", add_special_tokens=False).ids
+        if at_cut:
+            pos = cut - 96
+            ids[pos:pos] = tok.encode(memo, add_special_tokens=False).ids
+            assert code in tok.decode(ids[cut - 128 : cut])
         assert len(ids) > cut + 512
         assert code in tok.decode(ids[:cut]) and code not in tok.decode(ids[cut:])
         rows.append(ids)
     assert all(row[cut:] == rows[0][cut:] for row in rows)
+    if at_cut:
+        assert all(row[: cut - 128] == rows[0][: cut - 128] for row in rows)
     assert len({tuple(row[:cut]) for row in rows}) == len(rows)
     return rows
 

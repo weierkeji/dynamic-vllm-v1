@@ -34,8 +34,17 @@ class OnlineScheduler(FixedBatchScheduler):
             self.active.activate(self)
         super().set_pause_state(pause_state)
 
+    def _build_kv_connector_meta(self, connector, scheduler_output):
+        if self.active and self.active.candidate:
+            self.active.before_dispatch(self, scheduler_output)
+        return super()._build_kv_connector_meta(connector, scheduler_output)
+
     def schedule(self, *args, **kwargs):
-        out = super().schedule(*args, **kwargs)
+        schedule = super().schedule
+        if self.active and self.active.at_cut(self):
+            out = self.active.schedule_cut(self, schedule, *args, **kwargs)
+        else:
+            out = schedule(*args, **kwargs)
         if self.active and out.num_scheduled_tokens:
             self.active.issue(self, out, PauseState.PAUSED_ALL)
         return out
