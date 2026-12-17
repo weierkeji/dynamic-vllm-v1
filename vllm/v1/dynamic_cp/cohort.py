@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
-"""Release the armed cohort and let every request finish."""
+"""Admit a fixed cohort and stop exactly at the selected scheduler step."""
 
 import hashlib
 import json
@@ -22,7 +22,7 @@ class Cohort:
         self.cut = config["cut"]
         self.prefix = config["prefix"]
         self.track = {}
-        self.first = None
+        self.boundary = self.first = self.mark = None
         self.count = 0
         self.totals = {}
 
@@ -46,6 +46,19 @@ class Cohort:
                 if wait:
                     os.unlink(f"{self.path}.{self.port}")
 
+    def describe(self, scheduler, requests):
+        m = scheduler.kv_cache_manager
+        return {
+            self.track[r.request_id]: dict(
+                committed=r.num_computed_tokens,
+                pending=r.num_in_flight_tokens,
+                groups=m.kv_cache_config.select_transfer_block_ids(
+                    m.get_block_ids(r.request_id)
+                ),
+            )
+            for r in requests
+        }
+
     def admit(self, scheduler):
         reqs = list(scheduler.waiting)
         assert len(reqs) == len(self.cfg["ids"]) and not scheduler.running
@@ -62,7 +75,7 @@ class Cohort:
         self.emit(
             "admit",
             hashes=hashes,
-            table={},
+            table=self.describe(scheduler, reqs) if self.prefix else {},
         )
 
     def issue(self, scheduler, out, paused):
@@ -80,13 +93,26 @@ class Cohort:
             return
         if all(r.num_computed_tokens == self.cut for r in scheduler.running):
             assert len(out.num_scheduled_tokens) == len(self.track)
-            assert self.cfg["source"] and self.cfg["drain"]
-            self.emit("armed", wait=True)
+            if self.cfg["source"]:
+                self.emit("armed", wait=True)
+                if self.cfg["drain"]:
+                    self.cut = 0
+                    return
+                self.boundary = out
+                scheduler.set_pause_state(paused)
+            else:
+                self.mark = out
             self.cut = 0
 
     def commit(self, scheduler, out):
+        if self.boundary is out:
+            table = self.describe(scheduler, scheduler.running)
+            self.emit("cut", table=table, steps=self.count, totals=self.totals)
         if self.first is out:
             self.emit("step")
             self.first = None
+        if self.mark is out:
+            self.emit("caught_up")
+            self.mark = None
         if not scheduler.running and not scheduler.waiting:
             self.emit("done", steps=self.count, totals=self.totals)

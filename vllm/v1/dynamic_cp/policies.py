@@ -4,4 +4,5 @@
 # Source boundary, target weights, cache transport, background bind.
 STAGES = {
     0: ("request", "cpu", None, False),
+    1: ("step", "cpu", None, False),
 }

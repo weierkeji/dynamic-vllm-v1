@@ -57,4 +57,4 @@ ctrl.rpc(8, "online_ws", size=min(sizes))
 assert all(r["ready"] for r in ctrl.rpc(8, "online_pool"))
 PY
 
-"$py" "$driver/trial.py" bench 8 0
+"$py" "$driver/trial.py" bench 8 1
