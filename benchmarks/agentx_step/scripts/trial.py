@@ -106,6 +106,10 @@ async def run(s, data, events, meters, source, stage, prompts):
     mark("load")
     old = enqueue(s, source, "src", prompts, ids, stop=cut, source=True, drain=drain)
     await events.wait(source, "src", "step")
+    if background and source == 8:
+        mark("background")
+        data["binding"] = await rpc(4, "online_bind", mode=method)
+        mark("prepared")
     armed = asyncio.create_task(events.wait(source, "src", "armed"))
     finished, _ = await asyncio.wait([armed, *old], return_when=asyncio.FIRST_COMPLETED)
     if armed not in finished:
@@ -127,7 +131,7 @@ async def run(s, data, events, meters, source, stage, prompts):
     mark("drain")
     data["safety"] = await safe(source)
     mark("safe", True)
-    if source == 8:
+    if source == 8 and not background:
         data["binding"] = await rpc(4, "online_bind", mode=method)
     mark("bound")
     data["weight_ops"] = await change(target, method)
