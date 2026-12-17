@@ -26,3 +26,18 @@ for reverse in (False, True):
         assert all(counts[k] == 16 for k in KINDS[:3])
         assert counts["tail"] == (16 if reverse else 8)
 print("PASS", name, "both directions")
+
+if name == "mixed":
+    from dynamic_cp.layout import kda_rank
+
+    for group in groups:
+        order = [physical // 2 for physical in group]
+        for rank, physical in enumerate(group):
+            assert physical % 4 == rank
+            assert kda_rank(rank, 4, order) == physical // 2
+    for invalid in ([0, 0, 2, 3], [3, 2, 1], [False, 1, 2, 3], [0, 1, 2, 4]):
+        try:
+            kda_rank(0, 4, invalid)
+        except ValueError:
+            continue
+        raise AssertionError(invalid)

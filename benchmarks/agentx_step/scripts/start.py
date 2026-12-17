@@ -44,6 +44,9 @@ def start(cp, port, rep=0):
         ),
     ]
     cc[0]["kv_connector_module_path"] = "vllm.v1.dynamic_cp.cache_ipc"
+    extra = {"glm5next_kda_tp_on_pcp": True}
+    if cp == 4:
+        extra["glm5next_kda_head_order"] = [device // 2 for device in physical]
     args = [
         sys.executable,
         "-m",
@@ -84,7 +87,7 @@ def start(cp, port, rep=0):
     ]
     args += [
         "--additional-config",
-        '{"glm5next_kda_tp_on_pcp":true}',
+        json.dumps(extra),
         "-pcp",
         str(cp),
         "-dcp",

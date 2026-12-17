@@ -11,4 +11,5 @@ STAGES = {
     4: ("step", "alias", "nccl", False),
     5: ("step", "alias", "nccl", True),
     6: ("step", "alias", "direct", True),
+    7: ("step", "alias", "direct", True),
 }

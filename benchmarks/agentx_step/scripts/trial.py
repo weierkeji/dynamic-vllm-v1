@@ -92,7 +92,7 @@ async def run(s, data, events, meters, source, stage, prompts):
         lengths=list(map(len, prompts)),
         placement=os.environ["AX_GROUPS"],
     )
-    assert data["placement"] == "even"
+    assert (stage in (7, 8, 9)) == (data["placement"] == "mixed")
 
     def mark(name, read=False):
         marks[name] = clock()

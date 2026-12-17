@@ -7,7 +7,7 @@ import json
 from functools import lru_cache
 from typing import NamedTuple
 
-from .layout import CONTIGUOUS, EVEN
+from .layout import CONTIGUOUS, EVEN, MIXED
 
 DEVICES = range(8)
 KINDS = ("kda", "mla", "index", "tail")
@@ -34,6 +34,8 @@ def owner(groups, kind, r, s):
             return r
         return r ^ (4 if groups == CONTIGUOUS else 1)
     if kind == "kda":
+        if groups == MIXED:
+            return next(x for x in groups[s] if x // 2 == r // 2)
         return groups[s][r // 2]
     return groups[s][r % 4]
 
@@ -46,7 +48,7 @@ class Case(NamedTuple):
 
     @property
     def groups(self):
-        return GROUPS[self.name]
+        return GROUPS.get(self.name, MIXED)
 
     def fragments(self, i):
         for k, kind in enumerate(KINDS):
