@@ -6,4 +6,5 @@ STAGES = {
     0: ("request", "cpu", None, False),
     1: ("step", "cpu", None, False),
     2: ("step", "cpu", "nccl", False),
+    10: ("step", "serial", "nccl", False),
 }

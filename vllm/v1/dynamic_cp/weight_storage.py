@@ -99,6 +99,25 @@ def rehome(w, r):
     w.ax_home = True
 
 
+def slotmap(info, base):
+    segs = vm.logical(info)
+    offsets = {}
+    pos = 0
+    points = []
+    for addr, n, key in segs:
+        offsets[addr] = base + pos
+        points.append(addr)
+        pos += n
+
+    def lookup(p, n):
+        j = bisect.bisect_right(points, p) - 1
+        a, length, k = segs[j]
+        assert j >= 0 and (p + n <= a + length or (p == a and k)), (p, n, a, length, k)
+        return offsets[a] + p - a
+
+    return lookup, pos
+
+
 def dispatch(w, op, cp, r, kw):
     t = tick()
     ans = {}
