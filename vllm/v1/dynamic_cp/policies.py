@@ -8,4 +8,5 @@ STAGES = {
     2: ("step", "cpu", "nccl", False),
     10: ("step", "serial", "nccl", False),
     3: ("step", "copy", "nccl", False),
+    4: ("step", "alias", "nccl", False),
 }
