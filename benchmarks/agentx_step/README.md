@@ -1,5 +1,13 @@
 # 如何复核在线并行度切换
 
+## 实验总览
+
+- [逐项结果和审阅入口](RESULTS.md) 包括三种批量、两个方向的恢复时间、迁移与全窗发送、单卡峰值和增量。
+- [108 个工况](matrix.csv) 与 [102 组比较](comparisons.csv) 可直接下载分析。各阶段的 [逐卡及逐请求数据](results/) 保留配对、异常和对照标识。
+- 只复核历史数据可在 Python 3.12 虚拟环境中执行 `.venv/bin/python -B benchmarks/agentx_step/summary.py --check`。
+
+审阅时可沿主线从 [#6](https://github.com/weierkeji/dynamic-vllm-v1/pull/6) 读至 [#18](https://github.com/weierkeji/dynamic-vllm-v1/pull/18)，再读 [#20](https://github.com/weierkeji/dynamic-vllm-v1/pull/20) 至 [#23](https://github.com/weierkeji/dynamic-vllm-v1/pull/23)。[#19](https://github.com/weierkeji/dynamic-vllm-v1/pull/19) 从 #18 独立分出，只作整批延后清理的对照。
+
 ## 不使用 GPU 的复核
 
 在要审阅的分支根目录运行以下命令。需要 Python 3.12，离线核算只用标准库。
