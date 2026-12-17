@@ -11,6 +11,7 @@ from aiohttp import ClientSession, ClientTimeout, TCPConnector
 from client_online import (
     Events,
     all_ports,
+    api,
     cut,
     dump,
     enqueue,
@@ -26,18 +27,41 @@ from telemetry import Meters
 from vllm.v1.dynamic_cp.policies import STAGES
 
 
+def ids_at(entries, ids):
+    table = {k: v for entry in entries for k, v in entry["table"].items()}
+    assert set(table) == set(ids)
+    assert all(
+        row["committed"] == cut and row["pending"] == 0 for row in table.values()
+    )
+
+
 async def safe(cp):
     rows = await rpc(cp, "fence")
     assert all(r["tx"] == r["rx"] == 0 for r in rows)
     return rows
 
 
+async def retire(s, cp, tasks, ids):
+    async def abort(j, p):
+        sel = ids[j :: len(ports[cp])]
+        result = await api(
+            s, p, "abort_requests", dict(request_ids=[f"cmpl-{key}-0" for key in sel])
+        )
+        assert result["aborted"] == len(sel)
+
+    await asyncio.gather(*(abort(j, port) for j, port in enumerate(ports[cp])))
+    old = await asyncio.wait_for(asyncio.gather(*tasks), timeout=20)
+    assert all(row["reason"] == "abort" for row in old)
+    await reset(s, cp)
+    return old
+
+
 async def run(s, data, events, meters, source, stage, prompts):
     target = 12 - source
     mode, method, move, background = STAGES[stage]
-    drain = True
+    drain, replay = mode == "request", stage == 1
     ids = new_ids(len(prompts))
-    target_ids = new_ids(len(prompts))
+    target_ids = new_ids(len(prompts)) if drain else ids
     marks = data["marks"] = {}
     counters = data["links"] = {}
     data.update(
@@ -76,9 +100,14 @@ async def run(s, data, events, meters, source, stage, prompts):
     counters["start"] = meters.links()
     mark("start")
     events.release(source)
-    data["drained"] = await asyncio.gather(*old)
-    await events.wait(source, "src", "done")
-    await reset(s, source)
+    if drain:
+        data["drained"] = await asyncio.gather(*old)
+        await events.wait(source, "src", "done")
+        await reset(s, source)
+    else:
+        rows = await events.wait(source, "src", "cut")
+        ids_at(rows, ids)
+        assert not any(t.done() for t in old)
     mark("drain")
     data["safety"] = await safe(source)
     mark("safe", True)
@@ -97,11 +126,13 @@ async def run(s, data, events, meters, source, stage, prompts):
         target_ids,
         gate=True,
         prefix=cut if move else 0,
-        stop=0,
+        stop=cut if replay else 0,
     )
     await events.wait(target, "dst", "admit")
     mark("admitted")
     mark("cache", True)
+    if not drain:
+        data["retired"] = await retire(s, source, old, ids)
     mark("retired")
     data["memory_pre_resume"] = meters.sample()
     counters["finish"] = meters.links()
@@ -114,6 +145,9 @@ async def run(s, data, events, meters, source, stage, prompts):
     mark("first")
     await events.wait(target, "dst", "step")
     mark("step")
+    if replay:
+        await events.wait(target, "dst", "caught_up")
+        mark("caught_up", True)
     data["results"] = await asyncio.gather(*tasks)
     await events.wait(target, "dst", "done")
     mark("generated")
