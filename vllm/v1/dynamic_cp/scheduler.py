@@ -14,8 +14,11 @@ from .fixed_batch import FixedBatchScheduler
 
 class OnlineScheduler(FixedBatchScheduler):
     active = None
+    lease = None
 
     def add_request(self, request):
+        if self.lease is not None:
+            raise RuntimeError("Source pages are still in use")
         super().add_request(request)
         if self.pending_cohorts or not self.waiting or self.active:
             return
@@ -56,3 +59,10 @@ class OnlineScheduler(FixedBatchScheduler):
                 cohort.after_retire(self)
             self.active = None
         return result
+
+    def reset_prefix_cache(self, *args, **kwargs):
+        if self.lease is not None:
+            if not self.lease.release(self):
+                return False
+            self.lease = None
+        return super().reset_prefix_cache(*args, **kwargs)

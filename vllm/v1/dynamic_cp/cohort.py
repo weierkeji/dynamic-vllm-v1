@@ -12,7 +12,7 @@ from time import monotonic
 
 from vllm.v1.core.sched.interface import PauseState
 
-from .handoff import observe_destruction, transfer_ids
+from .handoff import LEASES, PageLease, observe_destruction, transfer_ids
 
 
 class Cohort:
@@ -101,7 +101,7 @@ class Cohort:
         self.retire_begin = monotonic()
         assert self.boundary is not None and self.cfg["source"]
         assert scheduler.pause_state == PauseState.PAUSED_ALL
-        assert len(scheduler.running) == len(self.track)
+        assert scheduler.lease is None and len(scheduler.running) == len(self.track)
         key = next(iter(self.cfg["ids"]))
         observe_destruction(scheduler.running, self.track, key)
         pool = scheduler.kv_cache_manager.block_pool
@@ -110,11 +110,16 @@ class Cohort:
         self.transfer = {
             i for row in table.values() for i in transfer_ids(row["groups"])
         }
+        if self.cfg["retirement"] in LEASES:
+            scheduler.lease = PageLease(scheduler, key, self.transfer)
 
     def after_retire(self, scheduler):
         assert self.track.keys().isdisjoint(scheduler.requests)
         pool = scheduler.kv_cache_manager.block_pool
         free = {b.block_id for b in pool.free_block_queue.get_all_free_blocks()}
+        if scheduler.lease is not None:
+            scheduler.lease.check()
+            assert free.isdisjoint(self.transfer)
         self.emit(
             "detached",
             begin=self.retire_begin,
