@@ -60,4 +60,4 @@ PY
 "$py" "$driver/ctrl.py" 8 online_open online_initialize
 "$py" "$driver/ctrl.py" 4 online_open
 "$py" "$driver/ctrl.py" 8 online_plan
-HANDOFF=shared "$py" "$driver/trial.py" bench 8 9
+HANDOFF=deferred "$py" "$driver/trial.py" bench 8 9
