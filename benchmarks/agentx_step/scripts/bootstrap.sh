@@ -58,4 +58,5 @@ assert all(r["ready"] for r in ctrl.rpc(8, "online_pool"))
 PY
 "$py" "$driver/ctrl.py" 8 online_open online_initialize
 "$py" "$driver/ctrl.py" 4 online_open
-"$py" "$driver/trial.py" bench 8 2
+"$py" "$driver/ctrl.py" 8 online_plan
+"$py" "$driver/trial.py" bench 8 10
