@@ -12,6 +12,8 @@ from time import monotonic
 
 from vllm.v1.core.sched.interface import PauseState
 
+from .handoff import observe_destruction, transfer_ids
+
 
 class Cohort:
     def __init__(self, config):
@@ -94,6 +96,33 @@ class Cohort:
     def commit_prefix(self, scheduler, req):
         req.num_computed_tokens = self.prefix
         scheduler.kv_cache_manager.cache_blocks(req, self.prefix)
+
+    def before_retire(self, scheduler):
+        self.retire_begin = monotonic()
+        assert self.boundary is not None and self.cfg["source"]
+        assert scheduler.pause_state == PauseState.PAUSED_ALL
+        assert len(scheduler.running) == len(self.track)
+        key = next(iter(self.cfg["ids"]))
+        observe_destruction(scheduler.running, self.track, key)
+        pool = scheduler.kv_cache_manager.block_pool
+        self.free_before = pool.get_num_free_blocks()
+        table = self.describe(scheduler, scheduler.running)
+        self.transfer = {
+            i for row in table.values() for i in transfer_ids(row["groups"])
+        }
+
+    def after_retire(self, scheduler):
+        assert self.track.keys().isdisjoint(scheduler.requests)
+        pool = scheduler.kv_cache_manager.block_pool
+        free = {b.block_id for b in pool.free_block_queue.get_all_free_blocks()}
+        self.emit(
+            "detached",
+            begin=self.retire_begin,
+            transfer=sorted(self.transfer),
+            reusable=len(free & self.transfer),
+            free_before=self.free_before,
+            free_after=pool.get_num_free_blocks(),
+        )
 
     def activate(self, scheduler):
         begin = monotonic()

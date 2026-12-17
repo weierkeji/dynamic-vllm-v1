@@ -3,6 +3,7 @@
 """Run a real switch between the PCP8 engine and two co-located PCP4 engines."""
 
 import asyncio
+import json
 import os
 import sys
 from time import monotonic as clock
@@ -25,7 +26,9 @@ from client_online import (
 )
 from telemetry import Meters
 
+from vllm.v1.dynamic_cp.handoff import MODES, marker, transfer_ids
 from vllm.v1.dynamic_cp.policies import STAGES
+from vllm.v1.dynamic_cp.prompt_store import PromptStore
 
 
 def ids_at(entries, ids, *, committed=cut):
@@ -35,10 +38,7 @@ def ids_at(entries, ids, *, committed=cut):
     for rid in ids:
         item = table[rid]
         assert item["committed"] == committed and item["pending"] == 0
-        groups = item["groups"]
-        row = [b[-4] for b in groups[:3]] + groups[3][:3] + groups[4]
-        assert len(row) == 7 and min(row) > 0
-        result.append(row)
+        result.append(transfer_ids(item["groups"]))
     return result
 
 
@@ -57,7 +57,7 @@ async def change(target, method):
     return report
 
 
-async def retire(s, cp, tasks, ids):
+async def retire(s, cp, tasks, ids, data, events):
     async def abort(j, p):
         sel = ids[j :: len(ports[cp])]
         result = await api(
@@ -65,18 +65,38 @@ async def retire(s, cp, tasks, ids):
         )
         assert result["aborted"] == len(sel)
 
+    times = data["retirement"] = {"begin": clock()}
     await asyncio.gather(*(abort(j, port) for j, port in enumerate(ports[cp])))
+    times["ack"] = clock()
     old = await asyncio.wait_for(asyncio.gather(*tasks), timeout=20)
+    times["http"] = clock()
     assert all(row["reason"] == "abort" for row in old)
+    data["retired"] = old
+    if data["handoff"]:
+        await events.wait(cp, "src", "detached")
     await reset(s, cp)
-    return old
+    times["end"] = clock()
 
 
-async def run(s, data, events, meters, source, stage, prompts):
+async def release_source(s, cp, ids, data):
+    keys = ids[: len(ports[cp])]
+    data["source_ready"] = clock()
+    data["destroyed"] = {}
+    for key in keys:
+        path = marker(key, "destroyed")
+        if path.exists():
+            data["destroyed"].update(json.loads(path.read_bytes()))
+
+
+async def run(s, data, events, meters, source, stage, prompts, buffers):
     target = 12 - source
     mode, method, move, background = STAGES[stage]
     drain, replay = mode == "request", stage == 1
-    prepare = os.environ.get("PREPARE_REQUESTS") == "1"
+    handoff = os.environ.get("HANDOFF")
+    if handoff is not None and (handoff not in MODES or stage != 9):
+        raise ValueError("Select a supported HANDOFF mode with stage 9")
+    store = buffers if handoff and handoff != "inline" else None
+    prepare = bool(handoff) or os.environ.get("PREPARE_REQUESTS") == "1"
     if prepare and not move:
         raise ValueError("Preparing requests requires a migrated prefix")
     ids = new_ids(len(prompts))
@@ -91,6 +111,7 @@ async def run(s, data, events, meters, source, stage, prompts):
         mode=mode,
         move=move,
         prepare=prepare,
+        handoff=handoff,
         ids=ids,
         target_ids=target_ids,
         lengths=list(map(len, prompts)),
@@ -114,27 +135,53 @@ async def run(s, data, events, meters, source, stage, prompts):
             target_ids,
             gate=True,
             prepare=prepare,
+            store=store,
             prefix=cut if move else 0,
             stop=cut if replay else 0,
         )
+
+    async def admission():
+        received = await events.wait(target, "dst", "admit")
+        if store is not None:
+            store.close()
+            data["unlinked"] = clock()
+        return received
 
     await reset(s, source)
     await reset(s, target)
     await all_ports(s, source, "resume")
     mark("load")
-    old = enqueue(s, source, "src", prompts, ids, stop=cut, source=True, drain=drain)
+    old = enqueue(
+        s,
+        source,
+        "src",
+        prompts,
+        ids,
+        stop=cut,
+        source=True,
+        drain=drain,
+        store=store,
+        retirement=handoff,
+    )
+    data["shared_bytes"] = buffers.nbytes
+    data["shared_write_ms"] = buffers.write_seconds * 1000
     await events.wait(source, "src", "step")
     if background and source == 8:
         mark("background")
         data["binding"] = await rpc(4, "online_bind", mode=method)
         mark("prepared")
     tasks = submit_target() if prepare else None
+    ready = asyncio.create_task(admission()) if handoff else None
     armed = asyncio.create_task(events.wait(source, "src", "armed"))
-    finished, _ = await asyncio.wait([armed, *old], return_when=asyncio.FIRST_COMPLETED)
+    finished, _ = await asyncio.wait(
+        [armed, *old, *(tasks or [])], return_when=asyncio.FIRST_COMPLETED
+    )
     if armed not in finished:
         armed.cancel()
+        if ready is not None:
+            ready.cancel()
         next(iter(finished)).result()
-        raise RuntimeError("Source completed without reaching the cut")
+        raise RuntimeError("Request completed before reaching the cut")
     await armed
     counters["start"] = meters.links()
     mark("start")
@@ -159,7 +206,7 @@ async def run(s, data, events, meters, source, stage, prompts):
     mark("weights", True)
     if tasks is None:
         tasks = submit_target()
-    received = await events.wait(target, "dst", "admit")
+    received = await (ready if ready is not None else admission())
     assert not any(t.done() for t in tasks)
     mark("admitted")
     if move:
@@ -178,8 +225,8 @@ async def run(s, data, events, meters, source, stage, prompts):
         assert all(t["errors"] == 0 for t in data["bytes"])
     mark("cache", True)
     if not drain:
-        data["retired"] = await retire(s, source, old, ids)
-    mark("retired")
+        await retire(s, source, old, ids, data, events)
+    mark("retire_gate" if handoff else "retired")
     data["memory_pre_resume"] = meters.sample()
     counters["finish"] = meters.links()
     mark("publish")
@@ -215,6 +262,9 @@ async def run(s, data, events, meters, source, stage, prompts):
             assert item["calls"]["advance"] == 1
             assert item["seen"] == 24, item
             assert not any(item["errors"]), item
+    if handoff:
+        mark("readers_closed")
+        await release_source(s, source, ids, data)
     await reset(s, target)
     if os.environ.get("CHECK_WEIGHTS"):
         data["check"] = await rpc(target, "check")
@@ -243,9 +293,18 @@ async def main(label, source, actions):
                 assert not path.exists(), path
                 data = {}
                 print("START", name, flush=True)
-                with Events() as events, Meters() as meters:
+                with Events() as events, Meters() as meters, PromptStore() as buffers:
                     try:
-                        await run(session, data, events, meters, source, stage, prompts)
+                        await run(
+                            session,
+                            data,
+                            events,
+                            meters,
+                            source,
+                            stage,
+                            prompts,
+                            buffers,
+                        )
                         if question:
                             data["retrieval"] = verify(data["results"])
                             assert all(data["retrieval"]["correct"]), data["retrieval"]
