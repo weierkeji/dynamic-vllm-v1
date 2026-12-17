@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+
+# Source boundary, target weights, cache transport, background bind.
+STAGES = {
+    0: ("request", "cpu", None, False),
+}
