@@ -145,6 +145,10 @@ def action(w, op, **kw):
         cumem.CuMemAllocator.get_instance().discard("weights")
         torch.cuda.empty_cache()
         return dict(r=r, free=torch.cuda.mem_get_info()[0])
+    if op in ("capture", "steps"):
+        from . import observe
+
+        return observe.action(w, op, cp, r)
     from . import weight_storage
 
     return importlib.reload(weight_storage).dispatch(w, op, cp, r, kw)

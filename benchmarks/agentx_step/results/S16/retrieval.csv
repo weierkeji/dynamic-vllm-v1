@@ -1,0 +1,13 @@
+batch,direction,source,label,policy,requests,correct,errors,weight_mismatch,prefix,steps,first,readers,borrowed,reusable
+8,8→4,8,needlefirst,取消,8,8,0,0,27520,71,128,8,56,0
+8,8→4,8,needlecut,取消,8,8,0,0,27520,71,128,8,56,0
+8,4→8,4,needlefirst,取消,8,8,0,0,27392,59,256,8,56,0
+8,4→8,4,needlecut,取消,8,8,0,0,27392,59,256,8,56,0
+16,8→4,8,needlefirst,取消,8,8,0,0,27520,71,128,8,56,0
+16,8→4,8,needlecut,取消,8,8,0,0,27520,71,128,8,56,0
+16,4→8,4,needlefirst,取消,8,8,0,0,27392,59,256,8,56,0
+16,4→8,4,needlecut,取消,8,8,0,0,27392,59,256,8,56,0
+32,8→4,8,needlefirst,取消,8,8,0,0,27520,71,128,8,56,0
+32,8→4,8,needlecut,取消,8,8,0,0,27520,71,128,8,56,0
+32,4→8,4,needlefirst,取消,8,8,0,0,27392,59,256,8,56,0
+32,4→8,4,needlecut,取消,8,8,0,0,27392,59,256,8,56,0

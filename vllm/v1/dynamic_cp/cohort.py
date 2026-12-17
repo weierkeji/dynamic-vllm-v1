@@ -7,12 +7,18 @@ import json
 import os
 import socket
 from array import array
+from functools import partial
 from pathlib import Path
 from time import monotonic
+from unittest.mock import patch
 
 from vllm.v1.core.sched.interface import PauseState
 
 from .handoff import LEASES, PageLease, observe_destruction, transfer_ids
+
+
+class _Cancelled(Exception):
+    """Stop a tentative schedule before connector and request bookkeeping."""
 
 
 class Cohort:
@@ -27,6 +33,8 @@ class Cohort:
         if self.staged:
             assert config["gate"] and not config["source"] and self.prefix > 0
         self.track = {}
+        self.candidate = False
+        self.previous = None
         self.boundary = self.first = self.mark = None
         self.count = 0
         self.totals = {}
@@ -46,7 +54,10 @@ class Cohort:
                 )
                 sock.sendto(json.dumps(message).encode(), self.path)
                 if wait:
-                    assert sock.recv(16) == b"release"
+                    command = sock.recv(16)
+                    self.decision = monotonic()
+                    if command != (b"cancel" if self.candidate else b"release"):
+                        raise RuntimeError("Unexpected switch decision")
             finally:
                 if wait:
                     os.unlink(f"{self.path}.{self.port}")
@@ -139,10 +150,91 @@ class Cohort:
         assert all(
             not r.num_computed_tokens and not r.num_in_flight_tokens for r in reqs
         )
+        if self.cfg.get("cancel"):
+            committed = json.loads((self.folder / "movement.json").read_bytes())[
+                "prefix"
+            ]
+            assert 0 < self.prefix - committed <= 512 and committed % 64 == 0
+            self.prefix = committed
         for req in reqs:
             self.commit_prefix(scheduler, req)
         self.staged = False
         self.emit("activated", begin=begin, prefix=self.prefix)
+
+    def at_cut(self, scheduler):
+        limit = scheduler.scheduler_config.long_prefill_token_threshold
+        return (
+            self.cfg.get("cancel")
+            and self.cfg["source"]
+            and self.cut
+            and len(scheduler.running) == len(self.track)
+            and all(
+                0 < self.cut - r.num_computed_tokens <= limit for r in scheduler.running
+            )
+        )
+
+    def schedule_cut(self, scheduler, schedule, *args, **kwargs):
+        if not scheduler.connector or self.previous is None or scheduler.waiting:
+            raise RuntimeError("Expected one outstanding prefill and a KV connector")
+        step = scheduler.current_step
+        seq = scheduler.sched_step_seq
+        manager = scheduler.kv_cache_manager
+        delayed = partial(manager.allocate_slots, delay_cache_blocks=True)
+        self.candidate = True
+        try:
+            with patch.object(manager, "allocate_slots", delayed):
+                schedule(*args, **kwargs)
+        except _Cancelled:
+            scheduler.current_step = step
+        else:
+            raise RuntimeError("Missed pre-dispatch gate")
+        finally:
+            self.candidate = False
+        # Let the paused scheduler supply a normal connector-only output.
+        out = schedule(*args, **kwargs)
+        assert not out.total_num_scheduled_tokens
+        assert scheduler.sched_step_seq == seq
+        assert scheduler.current_step == step + 1
+        return out
+
+    def before_dispatch(self, scheduler, out):
+        sizes = out.num_scheduled_tokens
+        pending = self.previous.num_scheduled_tokens
+        if (
+            sizes.keys() != self.track.keys()
+            or out.total_num_scheduled_tokens != sum(sizes.values())
+            or pending.keys() != self.track.keys()
+            or out.scheduled_new_reqs
+            or out.scheduled_spec_decode_tokens
+            or out.scheduled_encoder_inputs
+            or out.preempted_req_ids
+            or out.finished_req_ids
+            or out.kv_cache_block_copies
+            or out.has_sync_kv_loads
+            or scheduler.aux_output_connector is not None
+            or scheduler.ec_connector is not None
+            or any(
+                r.num_computed_tokens + sizes[r.request_id] != self.cut
+                or self.cut >= r.num_prompt_tokens
+                or r.num_in_flight_tokens != pending[r.request_id]
+                for r in scheduler.running
+            )
+        ):
+            raise RuntimeError("Only an isolated running prefill can be cancelled")
+        (resume,) = {r.num_computed_tokens for r in scheduler.running}
+        self.emit(
+            "armed",
+            wait=True,
+            proposed=out.total_num_scheduled_tokens,
+            resume=resume,
+            pending=sum(pending.values()),
+            seq=scheduler.sched_step_seq,
+        )
+        self.boundary = self.previous
+        self.cut = 0
+        scheduler.set_pause_state(PauseState.PAUSED_ALL)
+        self.paused = monotonic()
+        raise _Cancelled
 
     def issue(self, scheduler, out, paused):
         assert not self.staged
@@ -155,8 +247,13 @@ class Cohort:
                 self.track[r.req_id]: r.num_computed_tokens
                 for r in out.scheduled_new_reqs
             }
-            self.emit("first", start=start)
+            self.emit("first", start=start, tokens=out.total_num_scheduled_tokens)
         if not self.cut:
+            return
+        if self.cfg.get("cancel") and self.cfg["source"]:
+            self.previous = out
+            if any(r.num_computed_tokens >= self.cut for r in scheduler.running):
+                raise RuntimeError("Missed cancellation boundary")
             return
         if all(r.num_computed_tokens == self.cut for r in scheduler.running):
             assert len(out.num_scheduled_tokens) == len(self.track)
@@ -167,14 +264,28 @@ class Cohort:
                     return
                 self.boundary = out
                 scheduler.set_pause_state(paused)
+                self.paused = monotonic()
             else:
                 self.mark = out
             self.cut = 0
 
     def commit(self, scheduler, out):
+        if self.previous is out:
+            self.previous = None
         if self.boundary is out:
+            completed = monotonic()
             table = self.describe(scheduler, scheduler.running)
-            self.emit("cut", table=table, steps=self.count, totals=self.totals)
+            assert scheduler.processed_step_seq == scheduler.sched_step_seq
+            self.emit(
+                "cut",
+                table=table,
+                steps=self.count,
+                totals=self.totals,
+                seq=scheduler.processed_step_seq,
+                decision=self.decision,
+                paused=self.paused,
+                completed=completed,
+            )
         if self.first is out:
             self.emit("step")
             self.first = None

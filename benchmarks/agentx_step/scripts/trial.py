@@ -101,6 +101,12 @@ async def run(s, data, events, meters, source, stage, prompts, buffers, *, resid
     mode, method, move, background = STAGES[stage]
     drain, replay = mode == "request", stage == 1
     handoff = os.environ.get("HANDOFF")
+    cancel = os.environ.get("CANCEL_STEP") == "1"
+    if cancel and not (resident and stage == 9 and handoff == "async_lease"):
+        raise ValueError("Cancellation requires the resident A4 baseline")
+    audit = resident and os.environ.get("AUDIT_STEPS") == "1"
+    progress = cut + 512 if resident else 0
+    prefix = cut if move else 0
     if handoff is not None and (handoff not in MODES or stage != 9):
         raise ValueError("Select a supported HANDOFF mode with stage 9")
     store = buffers if handoff and handoff != "inline" else None
@@ -121,6 +127,8 @@ async def run(s, data, events, meters, source, stage, prompts, buffers, *, resid
         prepare=prepare,
         handoff=handoff,
         resident=resident,
+        cancel=cancel,
+        progress=progress,
         ids=ids,
         target_ids=target_ids,
         lengths=list(map(len, prompts)),
@@ -146,7 +154,8 @@ async def run(s, data, events, meters, source, stage, prompts, buffers, *, resid
             prepare=prepare,
             store=store,
             prefix=cut if move else 0,
-            stop=cut if replay else 0,
+            stop=cut if replay else progress,
+            cancel=cancel,
         )
 
     async def admission():
@@ -158,6 +167,8 @@ async def run(s, data, events, meters, source, stage, prompts, buffers, *, resid
 
     await reset(s, source)
     await reset(s, target)
+    if audit:
+        await rpc(source, "capture")
     await all_ports(s, source, "resume")
     mark("load")
     old = enqueue(
@@ -168,6 +179,7 @@ async def run(s, data, events, meters, source, stage, prompts, buffers, *, resid
         ids,
         stop=cut,
         source=True,
+        cancel=cancel,
         drain=drain,
         store=store,
         retirement=handoff,
@@ -191,17 +203,22 @@ async def run(s, data, events, meters, source, stage, prompts, buffers, *, resid
             ready.cancel()
         next(iter(finished)).result()
         raise RuntimeError("Request completed before reaching the cut")
-    await armed
+    candidates = await armed
+    if cancel:
+        (prefix,) = {e["resume"] for e in candidates}
+        assert 0 < cut - prefix <= 512 and prefix % 64 == 0
+        assert sum(e["proposed"] for e in candidates) == (cut - prefix) * len(ids)
+    data["prefix"] = prefix
     counters["start"] = meters.links()
     mark("start")
-    events.release(source)
+    events.release(source, cancel=cancel)
     if drain:
         data["drained"] = await asyncio.gather(*old)
         await events.wait(source, "src", "done")
         await reset(s, source)
     else:
         rows = await events.wait(source, "src", "cut")
-        src = ids_at(rows, ids)
+        src = ids_at(rows, ids, committed=prefix if move else cut)
         assert not any(t.done() for t in old)
     mark("drain")
     data["safety"] = await safe(source)
@@ -220,7 +237,9 @@ async def run(s, data, events, meters, source, stage, prompts, buffers, *, resid
     mark("admitted")
     if move:
         dst = ids_at(received, ids, committed=0 if prepare else cut)
-        dump(work / "movement.json", dict(source=source, old=src, new=dst))
+        dump(
+            work / "movement.json", dict(source=source, old=src, new=dst, prefix=prefix)
+        )
         checked = bool(os.environ.get("CHECK_BYTES"))
         if stage in (8, 9) and checked:
             data["oracle"] = await rpc(8, "online_move", mode="direct")
@@ -247,11 +266,11 @@ async def run(s, data, events, meters, source, stage, prompts, buffers, *, resid
     if prepare:
         activated = await events.wait(target, "dst", "activated")
         assert all(
-            e["prefix"] == cut and e["begin"] >= marks["publish"] for e in activated
+            e["prefix"] == prefix and e["begin"] >= marks["publish"] for e in activated
         )
     first = await events.wait(target, "dst", "first")
     start = {k: v for e in first for k, v in e["start"].items()}
-    assert start == {rid: cut if move else 0 for rid in target_ids}
+    assert start == {rid: prefix for rid in target_ids}
     mark("first")
     await events.wait(target, "dst", "step")
     mark("step")
@@ -260,6 +279,9 @@ async def run(s, data, events, meters, source, stage, prompts, buffers, *, resid
             await cleanup
         data["early_reset"] = await all_ports(s, source, "reset_prefix_cache")
         assert not any(row["success"] for row in data["early_reset"])
+    if progress:
+        reached = await events.wait(target, "dst", "caught_up")
+        marks["progress"] = max(e["now"] for e in reached)
     if replay:
         await events.wait(target, "dst", "caught_up")
         mark("caught_up", True)
@@ -285,6 +307,14 @@ async def run(s, data, events, meters, source, stage, prompts, buffers, *, resid
             await cleanup
         await release_source(s, source, ids, data)
     await reset(s, target)
+    if audit:
+        rows = await rpc(source, "steps")
+        data["executed"] = rows
+        assert len(rows) == 8
+        for row in rows:
+            assert sum(x[2] for x in row["counts"]) == prefix * len(ids) // len(
+                ports[source]
+            )
     if os.environ.get("CHECK_WEIGHTS"):
         data["check"] = await rpc(target, "check")
         assert all(t["mismatch"] == 0 for t in data["check"])
@@ -302,7 +332,9 @@ async def main(label, source, actions, *, resident=False):
         if question:
             from memory_question import assemble, verify
 
-            prompts = await assemble(session, ports[source][0])
+            prompts = await assemble(
+                session, ports[source][0], at_cut=label.startswith("needlecut")
+            )
         else:
             prompts = await samples(session, source)
         for stage in actions:
