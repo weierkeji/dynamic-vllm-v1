@@ -179,7 +179,10 @@ class Native:
                 )
                 launch(w, self.unpack, rows[i : i + q])
         else:
-            raise ValueError(mode)
+            assert mode == "direct"
+            rows = tensors(rows, torch.long)
+            data["before_move"] = monotonic()
+            launch(w, self.direct, rows)
         torch.accelerator.synchronize()
         data["moved"] = monotonic()
         w.compare_output = self.direct, rows
@@ -199,7 +202,7 @@ def handle(w, cp, r, op, **kw):
         errors = torch.zeros(1, device="cuda", dtype=torch.int64)
         launch(w, *w.compare_output, errors)
         return dict(errors=int(errors.item()))
-    if op == "move" and kw["mode"] == "nccl":
+    if op == "move" and kw["mode"] in ("nccl", "direct"):
         assert cp == 8
         req = read("movement.json")
         result = w.native_moves[req["source"]].transfer(
