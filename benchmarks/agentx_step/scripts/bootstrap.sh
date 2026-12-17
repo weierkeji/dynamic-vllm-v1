@@ -35,7 +35,7 @@ compile_kernel() {
         "benchmarks/agentx_step/kernels/$1.cu" --cudart=shared -lcuda -o "$WORK/$2.so"
 }
 compile_kernel native native
-
+compile_kernel move move
 "$py" "$driver/start.py" p4
 "$py" "$driver/ctrl.py" 4 wait
 
@@ -56,5 +56,6 @@ assert sizes.count(min(sizes)) >= 7
 ctrl.rpc(8, "online_ws", size=min(sizes))
 assert all(r["ready"] for r in ctrl.rpc(8, "online_pool"))
 PY
-
-"$py" "$driver/trial.py" bench 8 1
+"$py" "$driver/ctrl.py" 8 online_open online_initialize
+"$py" "$driver/ctrl.py" 4 online_open
+"$py" "$driver/trial.py" bench 8 2

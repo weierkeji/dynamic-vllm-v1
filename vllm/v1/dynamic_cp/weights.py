@@ -2,6 +2,7 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 """Online weight movement, activated through the existing SwitchProbe RPC."""
 
+import importlib
 import os
 from time import monotonic
 
@@ -81,7 +82,9 @@ def run(w, cp, r, op, **kw):
         assert cp == 4
         data = bind(w, r, **kw)
     else:
-        raise ValueError(op)
+        from . import cache_transfer
+
+        data = importlib.reload(cache_transfer).handle(w, cp, r, op, **kw)
     return dict(
         data,
         r=r,

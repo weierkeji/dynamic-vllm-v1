@@ -43,6 +43,7 @@ def start(cp, port, rep=0):
             ),
         ),
     ]
+    cc[0]["kv_connector_module_path"] = "vllm.v1.dynamic_cp.cache_ipc"
     args = [
         sys.executable,
         "-m",

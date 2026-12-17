@@ -71,7 +71,17 @@ class Cohort:
             self.totals[key] = 0
             hashes[key] = hashlib.sha256(array("I", req.prompt_token_ids)).hexdigest()
             assert hashes[key] == self.cfg["ids"][key]
-        assert not self.prefix
+            if self.prefix:
+                m = scheduler.kv_cache_manager
+                assert self.prefix < req.num_prompt_tokens
+                blocks = m.allocate_slots(
+                    req, num_new_tokens=self.prefix, delay_cache_blocks=True
+                )
+                assert blocks is not None
+                req.num_computed_tokens = self.prefix
+                m.cache_blocks(req, self.prefix)
+        if self.prefix:
+            scheduler.kv_cache_manager.take_new_block_ids()
         self.emit(
             "admit",
             hashes=hashes,
