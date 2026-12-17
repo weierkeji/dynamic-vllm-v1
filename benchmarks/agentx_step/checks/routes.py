@@ -50,3 +50,15 @@ for reverse in (False, True):
                 assert src == dst
             else:
                 assert dst.slot == 32 + i
+
+for reverse in (False, True):
+    case = Case("recycle", reverse, 16, 1)
+    assert case.extra == 1
+    for i in range(16):
+        for _, _, src, dst, _, _ in case.fragments(i):
+            if src.rank == dst.rank:
+                assert src == dst
+            elif i == 0:
+                assert dst.slot == 32
+            else:
+                assert dst.slot // 2 == i - 1

@@ -13,4 +13,5 @@ STAGES = {
     6: ("step", "alias", "direct", True),
     7: ("step", "alias", "direct", True),
     8: ("step", "alias", "view", True),
+    9: ("step", "alias", "recycle", True),
 }
