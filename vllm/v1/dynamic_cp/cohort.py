@@ -21,6 +21,9 @@ class Cohort:
         self.cfg = config
         self.cut = config["cut"]
         self.prefix = config["prefix"]
+        self.staged = config.get("prepare", False)
+        if self.staged:
+            assert config["gate"] and not config["source"] and self.prefix > 0
         self.track = {}
         self.boundary = self.first = self.mark = None
         self.count = 0
@@ -78,8 +81,8 @@ class Cohort:
                     req, num_new_tokens=self.prefix, delay_cache_blocks=True
                 )
                 assert blocks is not None
-                req.num_computed_tokens = self.prefix
-                m.cache_blocks(req, self.prefix)
+                if not self.staged:
+                    self.commit_prefix(scheduler, req)
         if self.prefix:
             scheduler.kv_cache_manager.take_new_block_ids()
         self.emit(
@@ -88,7 +91,27 @@ class Cohort:
             table=self.describe(scheduler, reqs) if self.prefix else {},
         )
 
+    def commit_prefix(self, scheduler, req):
+        req.num_computed_tokens = self.prefix
+        scheduler.kv_cache_manager.cache_blocks(req, self.prefix)
+
+    def activate(self, scheduler):
+        begin = monotonic()
+        assert scheduler.pause_state == PauseState.PAUSED_ALL
+        reqs = list(scheduler.waiting)
+        assert (
+            not scheduler.running and {r.request_id for r in reqs} == self.track.keys()
+        )
+        assert all(
+            not r.num_computed_tokens and not r.num_in_flight_tokens for r in reqs
+        )
+        for req in reqs:
+            self.commit_prefix(scheduler, req)
+        self.staged = False
+        self.emit("activated", begin=begin, prefix=self.prefix)
+
     def issue(self, scheduler, out, paused):
+        assert not self.staged
         self.count += 1
         for rid, size in out.num_scheduled_tokens.items():
             self.totals[self.track[rid]] += size

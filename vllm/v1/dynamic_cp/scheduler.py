@@ -26,6 +26,11 @@ class OnlineScheduler(FixedBatchScheduler):
             self.active = importlib.reload(cohort).Cohort(json.loads(path.read_bytes()))
             self.active.admit(self)
 
+    def set_pause_state(self, pause_state):
+        if pause_state == PauseState.UNPAUSED and self.active and self.active.staged:
+            self.active.activate(self)
+        super().set_pause_state(pause_state)
+
     def schedule(self, *args, **kwargs):
         out = super().schedule(*args, **kwargs)
         if self.active and out.num_scheduled_tokens:

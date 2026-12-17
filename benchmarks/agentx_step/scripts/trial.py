@@ -28,13 +28,13 @@ from telemetry import Meters
 from vllm.v1.dynamic_cp.policies import STAGES
 
 
-def ids_at(entries, ids):
+def ids_at(entries, ids, *, committed=cut):
     table = {k: v for entry in entries for k, v in entry["table"].items()}
     assert set(table) == set(ids)
     result = []
     for rid in ids:
         item = table[rid]
-        assert item["committed"] == cut and item["pending"] == 0
+        assert item["committed"] == committed and item["pending"] == 0
         groups = item["groups"]
         row = [b[-4] for b in groups[:3]] + groups[3][:3] + groups[4]
         assert len(row) == 7 and min(row) > 0
@@ -76,6 +76,9 @@ async def run(s, data, events, meters, source, stage, prompts):
     target = 12 - source
     mode, method, move, background = STAGES[stage]
     drain, replay = mode == "request", stage == 1
+    prepare = os.environ.get("PREPARE_REQUESTS") == "1"
+    if prepare and not move:
+        raise ValueError("Preparing requests requires a migrated prefix")
     ids = new_ids(len(prompts))
     target_ids = new_ids(len(prompts)) if drain else ids
     marks = data["marks"] = {}
@@ -87,6 +90,7 @@ async def run(s, data, events, meters, source, stage, prompts):
         weights=method,
         mode=mode,
         move=move,
+        prepare=prepare,
         ids=ids,
         target_ids=target_ids,
         lengths=list(map(len, prompts)),
@@ -100,6 +104,20 @@ async def run(s, data, events, meters, source, stage, prompts):
             counters[name] = meters.links()
         print(name, round(marks[name], 5), flush=True)
 
+    def submit_target():
+        mark("submit")
+        return enqueue(
+            s,
+            target,
+            "dst",
+            prompts,
+            target_ids,
+            gate=True,
+            prepare=prepare,
+            prefix=cut if move else 0,
+            stop=cut if replay else 0,
+        )
+
     await reset(s, source)
     await reset(s, target)
     await all_ports(s, source, "resume")
@@ -110,6 +128,7 @@ async def run(s, data, events, meters, source, stage, prompts):
         mark("background")
         data["binding"] = await rpc(4, "online_bind", mode=method)
         mark("prepared")
+    tasks = submit_target() if prepare else None
     armed = asyncio.create_task(events.wait(source, "src", "armed"))
     finished, _ = await asyncio.wait([armed, *old], return_when=asyncio.FIRST_COMPLETED)
     if armed not in finished:
@@ -138,20 +157,13 @@ async def run(s, data, events, meters, source, stage, prompts):
     if source == 4:
         data["detach"] = await rpc(4, "unbind")
     mark("weights", True)
-    tasks = enqueue(
-        s,
-        target,
-        "dst",
-        prompts,
-        target_ids,
-        gate=True,
-        prefix=cut if move else 0,
-        stop=cut if replay else 0,
-    )
+    if tasks is None:
+        tasks = submit_target()
     received = await events.wait(target, "dst", "admit")
+    assert not any(t.done() for t in tasks)
     mark("admitted")
     if move:
-        dst = ids_at(received, ids)
+        dst = ids_at(received, ids, committed=0 if prepare else cut)
         dump(work / "movement.json", dict(source=source, old=src, new=dst))
         checked = bool(os.environ.get("CHECK_BYTES"))
         if stage in (8, 9) and checked:
@@ -173,6 +185,11 @@ async def run(s, data, events, meters, source, stage, prompts):
     mark("publish")
     await all_ports(s, target, "resume")
     mark("resumed")
+    if prepare:
+        activated = await events.wait(target, "dst", "activated")
+        assert all(
+            e["prefix"] == cut and e["begin"] >= marks["publish"] for e in activated
+        )
     first = await events.wait(target, "dst", "first")
     start = {k: v for e in first for k, v in e["start"].items()}
     assert start == {rid: cut if move else 0 for rid in target_ids}
@@ -235,10 +252,16 @@ async def main(label, source, actions):
                     finally:
                         data["events"] = events.log
                         times = data.get("marks", {})
-                        begin = times.get("start", 0) - 0.05
+                        start = times.get("start", 0)
                         end = times.get("step", clock())
+                        data["pre_switch_peak"] = max(
+                            (max(v) for t, v in meters.samples if t < start),
+                            default=0,
+                        )
                         data["memory"] = [
-                            (t, v) for t, v in meters.samples if begin <= t <= end
+                            (t, v)
+                            for t, v in meters.samples
+                            if start - 0.05 <= t <= end
                         ]
                         dump(path.with_suffix(".partial"), data)
                 path.with_suffix(".partial").replace(path)

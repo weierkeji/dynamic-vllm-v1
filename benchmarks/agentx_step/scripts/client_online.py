@@ -74,6 +74,7 @@ class Events:
         while True:
             body = await asyncio.get_running_loop().sock_recv(self.sock, 100000)
             item = json.loads(body)
+            item["received"] = now()
             key = (item["label"], item["event"])
             self.log.append(item)
             self.queues.setdefault(key, asyncio.Queue()).put_nowait(item)
@@ -136,6 +137,7 @@ def enqueue(
     ids,
     *,
     gate=False,
+    prepare=False,
     prefix=0,
     stop=0,
     source=False,
@@ -155,6 +157,7 @@ def enqueue(
                 prefix=prefix,
                 cut=stop,
                 gate=gate,
+                prepare=prepare,
                 source=source,
                 drain=drain,
             ),
