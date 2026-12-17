@@ -224,7 +224,7 @@ async def run(s, data, events, meters, source, stage, prompts, buffers):
         data["bytes"] = await rpc(8, "online_verify")
         assert all(t["errors"] == 0 for t in data["bytes"])
     mark("cache", True)
-    if not drain:
+    if not drain and handoff != "deferred":
         await retire(s, source, old, ids, data, events)
     mark("retire_gate" if handoff else "retired")
     data["memory_pre_resume"] = meters.sample()
@@ -264,6 +264,8 @@ async def run(s, data, events, meters, source, stage, prompts, buffers):
             assert not any(item["errors"]), item
     if handoff:
         mark("readers_closed")
+        if handoff == "deferred":
+            await retire(s, source, old, ids, data, events)
         await release_source(s, source, ids, data)
     await reset(s, target)
     if os.environ.get("CHECK_WEIGHTS"):

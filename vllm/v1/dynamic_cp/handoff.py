@@ -8,7 +8,7 @@ import weakref
 from pathlib import Path
 from time import monotonic
 
-MODES = ("inline", "shared")
+MODES = ("inline", "shared", "deferred")
 
 
 def transfer_ids(groups):
