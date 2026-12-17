@@ -295,6 +295,10 @@ class DeepseekV32IndexerBackend(AttentionBackend):
 
 class Glm5NextIndexerBackend(DeepseekV32IndexerBackend):
     @staticmethod
+    def get_builder_cls() -> type["Glm5NextIndexerMetadataBuilder"]:
+        return Glm5NextIndexerMetadataBuilder
+
+    @staticmethod
     def get_supported_kernel_block_sizes(kv_cache_spec=None) -> list[int | MultipleOf]:
         if kv_cache_spec is not None:
             # Worker get_kv_cache_spec: runs without the current config.
@@ -982,6 +986,7 @@ def _use_flattening(vllm_config: VllmConfig) -> bool:
 
 
 class DeepseekV32IndexerMetadataBuilder(AttentionMetadataBuilder):
+    global_query_order = False
     # The indexer opts out of the shared reorder-threshold vote (see __init__),
     # so this is None; its own split uses self.decode_threshold.
     reorder_batch_threshold: int | None = None
@@ -1004,7 +1009,13 @@ class DeepseekV32IndexerMetadataBuilder(AttentionMetadataBuilder):
         self.dcp_world_size = parallel_config.decode_context_parallel_size
         self.tp_size = parallel_config.tensor_parallel_size
         self.dcp_rank = get_dcp_group().rank_in_group if self.dcp_world_size > 1 else 0
-        self.pcp_world_size = parallel_config.prefill_context_parallel_size
+        # K-pool receives its query and compression rows in global request
+        # order. Only the KV pool is split across DCP ranks.
+        self.pcp_world_size = (
+            1
+            if self.global_query_order
+            else parallel_config.prefill_context_parallel_size
+        )
         self.use_pcp = self.pcp_world_size > 1
         self.pcp_rank = get_pcp_group().rank_in_group if self.use_pcp else 0
         self.cp_kv_cache_interleave_size = parallel_config.cp_kv_cache_interleave_size
@@ -1832,6 +1843,10 @@ class DeepseekV32IndexerMetadataBuilder(AttentionMetadataBuilder):
             )
             assert schedule_metadata.shape == decode.schedule_metadata.shape
             decode.schedule_metadata.copy_(schedule_metadata)
+
+
+class Glm5NextIndexerMetadataBuilder(DeepseekV32IndexerMetadataBuilder):
+    global_query_order = True
 
 
 def build_prefill_chunk_metadata(

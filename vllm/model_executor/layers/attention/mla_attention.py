@@ -563,6 +563,9 @@ class MLAAttention(nn.Module, AttentionLayerBase):
 
         # Sparse MLA reads top-k indices from a shared buffer. Pass it
         # explicitly so backbone "skip" layers (indexer=None) still find it.
+        self.topk_buffer_width = (
+            topk_indices_buffer.shape[-1] if topk_indices_buffer is not None else None
+        )
         if use_sparse:
             extra_impl_args["topk_indices_buffer"] = topk_indices_buffer
             if index_group_builder is not None:
@@ -682,7 +685,12 @@ class MLAAttention(nn.Module, AttentionLayerBase):
 
                     _COMPUTE_PREFILL_METADATA_KERNEL.register_warmup()
 
-        if self.use_pcp and self.impl.dcp_world_size > 1 and not self.supports_pcp_dcp:
+        if (
+            self.use_pcp
+            and self.impl.dcp_world_size > 1
+            and not self.supports_pcp_dcp
+            and not getattr(indexer, "supports_pcp_dcp", False)
+        ):
             raise NotImplementedError(
                 f"{type(self).__name__} does not support PCP+DCP."
             )
@@ -1135,12 +1143,29 @@ class MLAAttention(nn.Module, AttentionLayerBase):
                     query_start_loc = attn_metadata.query_start_loc[
                         : attn_metadata.num_decodes + 1
                     ]
-                attn_out = self.dcp_manager.combine(
-                    attn_out,
-                    lse,
-                    seq_lens=seq_lens,
-                    query_start_loc=query_start_loc,
+                # Sparse PCP prefill already attends over gathered KV. Only
+                # decode rows carry a partial softmax and an LSE to reduce.
+                n = (
+                    lse.shape[0]
+                    if self.use_pcp and self.impl.is_sparse
+                    else attn_out.shape[0]
                 )
+                if n == attn_out.shape[0]:
+                    attn_out = self.dcp_manager.combine(
+                        attn_out,
+                        lse,
+                        seq_lens=seq_lens,
+                        query_start_loc=query_start_loc,
+                    )
+                elif n:
+                    attn_out[:n] = self.dcp_manager.combine(
+                        attn_out[:n],
+                        lse,
+                        seq_lens=seq_lens[: attn_metadata.num_decodes],
+                        query_start_loc=query_start_loc[
+                            : attn_metadata.num_decodes + 1
+                        ],
+                    )
                 if self.use_pcp:
                     attn_out = finalize_mla_pcp_decode(attn_out, self.num_heads)
 
@@ -1373,6 +1398,7 @@ class MLAAttention(nn.Module, AttentionLayerBase):
             )
         spec = MLAAttentionSpec(
             **common_kwargs,
+            topk_buffer_width=self.topk_buffer_width,
             is_index_group_leader=self.indexer is not None,
             non_causal_multi_token_decode=self.non_causal_multi_token_decode,
         )

@@ -359,9 +359,14 @@ class NixlPullConnector(NixlBaseConnector):
             self.connector_worker = None
         elif role == KVConnectorRole.WORKER:
             self.connector_scheduler = None
-            self.connector_worker = NixlPullConnectorWorker(
-                vllm_config, self.engine_id, kv_cache_config
-            )
+            worker = NixlPullConnectorWorker
+            if self.kv_transfer_config.get_from_extra_config(
+                "glm5next_pcp_transfer", False
+            ):
+                from .flash_worker import Glm5NextPullWorker
+
+                worker = Glm5NextPullWorker
+            self.connector_worker = worker(vllm_config, self.engine_id, kv_cache_config)
 
     def start_load_kv(self, forward_context: "ForwardContext", **kwargs) -> None:
         assert self.connector_worker is not None

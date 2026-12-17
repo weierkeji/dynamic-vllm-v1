@@ -647,6 +647,7 @@ class PCPManager:
 
         self._local_batch = replace(
             input_batch,
+            pcp_manager=self,
             req_ids=local_req_ids,
             num_reqs=num_local_reqs,
             num_reqs_after_padding=num_reqs_after_padding,
@@ -775,6 +776,20 @@ class PCPManager:
             return hidden_states
         gathered = get_pcp_group().all_gather(hidden_states, dim=0)
         return gathered[self._hidden_restore_idx]
+
+    def select_local_rows(self, global_rows: torch.Tensor) -> torch.Tensor:
+        assert self._local_gather_idx is not None
+        return global_rows.index_select(0, self._local_gather_idx)
+
+    def global_attn_inputs(self) -> tuple[tuple[torch.Tensor, ...], torch.Tensor]:
+        """Block tables and slots for layers consuming tokens in request order."""
+        assert self._block_tables is not None
+        assert self._global_batch_slot_mappings is not None
+        batch = self.global_batch
+        tables = self._block_tables.gather_block_tables(
+            batch.idx_mapping, batch.num_reqs_after_padding
+        )
+        return tables, self._global_batch_slot_mappings[:, : batch.num_tokens]
 
     def get_draft_input_buffers(
         self, input_buffers: InputBuffers

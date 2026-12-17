@@ -131,6 +131,7 @@ def sparse_attn_indexer_kpool(
     dcp_rank: int = 0,
     dcp_world_size: int = 1,
     cp_kv_cache_interleave_size: int = 1,
+    compact_tail: bool = False,
 ) -> torch.Tensor:
     # careful! this will be None in dummy run
     attn_metadata = get_forward_context().attn_metadata
@@ -403,7 +404,7 @@ def sparse_attn_indexer_kpool(
                     # (pos+1); the kernel derives pool_len internally.
                     q_seq = positions[row_start:row_end].to(torch.int32) + 1
                     expanded = kpool_ops.expand_pools_and_append_tail(
-                        pool_ids, q_seq, index_kpool
+                        pool_ids, q_seq, index_kpool, compact_tail
                     )
                 else:
                     valid = pool_ids >= 0
@@ -660,7 +661,9 @@ def sparse_attn_indexer_kpool(
                 if dec_seq.ndim == 2:
                     dec_seq = dec_seq[:, -1]
                 dec_seq = dec_seq.to(torch.int32)
-            out = kpool_ops.expand_pools_and_append_tail(pool_ids, dec_seq, index_kpool)
+            out = kpool_ops.expand_pools_and_append_tail(
+                pool_ids, dec_seq, index_kpool, compact_tail
+            )
         else:
             out = topk_dst
 
@@ -718,6 +721,9 @@ class SparseAttnIndexerKpool(CustomOp):
                 "Sparse Attention Indexer CUDA op requires DeepGEMM to be installed."
             )
         _cfg = get_current_vllm_config_or_none()
+        self.compact_tail = (
+            _cfg is not None and _cfg.attention_config.hisparse_config is not None
+        )
         self.topk_backend = (
             _cfg.kernel_config.sparse_indexer_topk_backend
             if _cfg is not None
@@ -729,9 +735,13 @@ class SparseAttnIndexerKpool(CustomOp):
         self.dcp_world_size = 1
         self.dcp_rank = 0
         if _parallel is not None and _parallel.decode_context_parallel_size > 1:
-            if _parallel.prefill_context_parallel_size > 1:
+            if _parallel.prefill_context_parallel_size > 1 and (
+                _parallel.prefill_context_parallel_size
+                != _parallel.decode_context_parallel_size
+                or _parallel.tensor_parallel_size != 1
+            ):
                 raise NotImplementedError(
-                    "SparseAttnIndexerKpool does not support PCP+DCP."
+                    "K-pool with PCP+DCP requires TP=1 and equal PCP and DCP sizes."
                 )
             self.dcp_world_size = _parallel.decode_context_parallel_size
             self.dcp_rank = get_dcp_group().rank_in_group
@@ -828,4 +838,5 @@ class SparseAttnIndexerKpool(CustomOp):
             self.dcp_rank,
             self.dcp_world_size,
             self.cp_kv_cache_interleave_size,
+            self.compact_tail,
         )

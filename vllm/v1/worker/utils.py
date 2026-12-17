@@ -401,13 +401,21 @@ class AttentionGroup:
         kernel_rows = spec.get_num_kernel_states(self.kernel_block_size)
         if kv_cache.shape[-2] == kernel_rows:
             return kv_cache
+        # A padded page spreads its kernel blocks evenly.
+        row_bytes = spec.num_heads * spec.state_content_size_bytes
+        page_stride = (
+            kernel_rows
+            * kv_cache.stride(-2)
+            * spec.page_size_bytes
+            // (spec.num_states * row_bytes)
+        )
         # Token and pooled caches are written through manager-block slot
-        # mappings, so only compressed caches (written from their block table)
-        # can be mapped.
+        # mappings unless self-addressed, so only those and compressed caches
+        # (written from their block table) can be mapped.
         if (
-            spec.tokens_per_state <= 1
+            (spec.tokens_per_state <= 1 and spec.uses_slot_mapping)
             or kv_cache.shape[1] != 1
-            or kv_cache.stride(0) % (kernel_rows * kv_cache.stride(-2))
+            or kv_cache.stride(0) % page_stride
         ):
             raise ValueError(
                 f"{self.backend.get_name()} needs {self.kernel_block_size}-token "
@@ -419,7 +427,6 @@ class AttentionGroup:
         # Kernel block j of block b is b * kernel_block_stride + j. The view
         # spans the other layers' pages between blocks (never addressing them),
         # which ``view`` cannot express.
-        page_stride = kernel_rows * kv_cache.stride(-2)
         self.kernel_block_stride = kv_cache.stride(0) // page_stride
         num_pages = (kv_cache.shape[0] - 1) * self.kernel_block_stride + (
             kv_cache.shape[-2] // kernel_rows
@@ -432,13 +439,12 @@ class AttentionGroup:
     def map_kv_cache_to_manager_blocks(
         self, kv_cache: torch.Tensor, num_blocks: int
     ) -> torch.Tensor:
-        """Views a packed cache in kernel blocks as manager blocks."""
+        """View the exact manager-page bytes for block zeroing."""
         assert self.kernel_block_stride
-        spec = self.kv_cache_spec
-        rows = spec.get_num_kernel_states(spec.block_size)
-        return kv_cache.as_strided(
-            (num_blocks, *kv_cache.shape[1:-2], rows, kv_cache.shape[-1]),
-            (kv_cache.stride(0) * self.kernel_block_stride, *kv_cache.stride()[1:]),
+        stride = kv_cache.stride(0) * kv_cache.element_size() * self.kernel_block_stride
+        # Page padding need not be a multiple of a compressed index row.
+        return kv_cache.view(torch.uint8).as_strided(
+            (num_blocks, self.kv_cache_spec.page_size_bytes), (stride, 1)
         )
 
     def get_metadata_builder(self, ubatch_id: int = 0) -> AttentionMetadataBuilder:

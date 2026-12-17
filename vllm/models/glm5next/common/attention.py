@@ -185,6 +185,8 @@ class Glm5NextTailCache(DeepseekV32IndexerCache):
 
 
 class Indexer(nn.Module):
+    supports_pcp_dcp = True
+
     def __init__(
         self,
         vllm_config: VllmConfig,
@@ -198,6 +200,7 @@ class Indexer(nn.Module):
     ):
         super().__init__()
         self.vllm_config = vllm_config
+        self.use_pcp = vllm_config.parallel_config.prefill_context_parallel_size > 1
         self.config = config
         self.quant_config = quant_config
         # self.indexer_cfg = config.attn_module_list_cfg[0]["attn_index"]
@@ -297,6 +300,15 @@ class Indexer(nn.Module):
     def forward(
         self, hidden_states: torch.Tensor, qr: torch.Tensor, positions, rotary_emb
     ) -> torch.Tensor:
+        pcp = None
+        if self.use_pcp:
+            from vllm.models.glm5next.common.pcp import get_layer_pcp
+
+            pcp = get_layer_pcp(self.k_cache.prefix)
+            if pcp is not None:
+                hidden_states = pcp.restore_hidden_states(hidden_states)
+                qr = pcp.restore_hidden_states(qr)
+                positions = pcp.global_batch.positions
         q, _ = self.wq_b(qr)
         q = q.view(-1, self.n_head, self.head_dim)
 
@@ -370,7 +382,7 @@ class Indexer(nn.Module):
             q_fp8 = _pad_indexer_heads(q_fp8, pad)
             weights = _pad_indexer_heads(weights, pad)
 
-        return self.indexer_op(
+        topk = self.indexer_op(
             hidden_states,
             q_fp8,
             k,
@@ -380,6 +392,10 @@ class Indexer(nn.Module):
             index_kpool=self.index_kpool,
             positions=positions,
         )
+        if pcp is not None:
+            local = pcp.select_local_rows(topk)
+            topk[: local.shape[0]].copy_(local)
+        return topk
 
 
 class Glm5NextMLAAttention(nn.Module):

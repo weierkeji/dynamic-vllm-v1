@@ -883,6 +883,7 @@ def expand_pools_and_append_tail(
     pool_ids: torch.Tensor,
     seq_lens: torch.Tensor,
     pool_size: int,
+    compact_tail: bool = False,
 ) -> torch.Tensor:
     """Fuse ``expand_pools_to_tokens`` + ``append_tail_to_topk`` (identity path).
 
@@ -910,4 +911,10 @@ def expand_pools_and_append_tail(
         pid_s0=pool_ids.stride(0),
         out_s0=out.stride(0),
     )
+    if compact_tail and pool_size > 1:
+        tail = out[:, topk:].clone()
+        out[:, topk:].fill_(-1)
+        start = (seq_lens.long() // pool_size * pool_size).clamp(0, topk)
+        columns = start[:, None] + torch.arange(pool_size - 1, device=out.device)
+        out.scatter_(1, columns, tail)
     return out

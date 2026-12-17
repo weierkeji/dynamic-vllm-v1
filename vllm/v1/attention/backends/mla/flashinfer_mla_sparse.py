@@ -82,6 +82,10 @@ class _FlashInferMLASparseBackendBase(AttentionBackend):
 class FlashInferMLASparseTRTLLMBackend(_FlashInferMLASparseBackendBase):
     """FlashInfer sparse MLA backend using the TRTLLM-gen launcher."""
 
+    @classmethod
+    def supports_hisparse(cls) -> bool:
+        return True
+
     supported_dtypes: ClassVar[list[torch.dtype]] = [torch.float16, torch.bfloat16]
     supported_kv_cache_dtypes: ClassVar[list[CacheDType]] = [
         "auto",
