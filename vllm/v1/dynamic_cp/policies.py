@@ -9,4 +9,5 @@ STAGES = {
     10: ("step", "serial", "nccl", False),
     3: ("step", "copy", "nccl", False),
     4: ("step", "alias", "nccl", False),
+    5: ("step", "alias", "nccl", True),
 }
