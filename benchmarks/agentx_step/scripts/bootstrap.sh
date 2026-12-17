@@ -59,4 +59,4 @@ PY
 "$py" "$driver/ctrl.py" 8 online_open online_initialize
 "$py" "$driver/ctrl.py" 4 online_open
 "$py" "$driver/ctrl.py" 8 online_plan
-"$py" "$driver/trial.py" bench 8 5
+"$py" "$driver/trial.py" bench 8 6

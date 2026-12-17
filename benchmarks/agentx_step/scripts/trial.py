@@ -154,7 +154,7 @@ async def run(s, data, events, meters, source, stage, prompts):
         dst = ids_at(received, ids)
         dump(work / "movement.json", dict(source=source, old=src, new=dst))
         data["cache"] = await rpc(8, "online_move", mode=move)
-    if os.environ.get("CHECK_BYTES") and move == "nccl":
+    if os.environ.get("CHECK_BYTES") and move in ("nccl", "direct"):
         data["bytes"] = await rpc(8, "online_verify")
         assert all(t["errors"] == 0 for t in data["bytes"])
     mark("cache", True)
