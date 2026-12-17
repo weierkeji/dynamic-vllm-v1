@@ -36,6 +36,7 @@ compile_kernel() {
 }
 compile_kernel native native
 compile_kernel move move
+compile_kernel split_read read
 "$py" "$driver/start.py" p4
 "$py" "$driver/ctrl.py" 4 wait
 "$py" "$driver/ctrl.py" 4 online_permute
@@ -59,4 +60,4 @@ PY
 "$py" "$driver/ctrl.py" 8 online_open online_initialize
 "$py" "$driver/ctrl.py" 4 online_open
 "$py" "$driver/ctrl.py" 8 online_plan
-"$py" "$driver/trial.py" bench 8 7
+"$py" "$driver/trial.py" bench 8 8

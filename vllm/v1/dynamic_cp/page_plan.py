@@ -50,6 +50,18 @@ class Case(NamedTuple):
     def groups(self):
         return GROUPS.get(self.name, MIXED)
 
+    @property
+    def alias(self):
+        return self.name == "view"
+
+    @property
+    def extra(self):
+        return self.window * (1 if self.alias else 2)
+
+    def arrival(self, rank, i):
+        """Destination of new remote pages for a split P4."""
+        return 2 * self.pairs + i
+
     def fragments(self, i):
         for k, kind in enumerate(KINDS):
             for r in DEVICES:
@@ -66,7 +78,17 @@ class Case(NamedTuple):
                     else:
                         src, dst = eight, four
                         part = 2 * k + lane
-                    dst = dst._replace(slot=2 * (self.pairs + i) + dst.slot % 2)
+                    if not self.alias:
+                        pos = i - self.window
+                        if pos < 0:
+                            pos = self.pairs + i
+                        dst = dst._replace(slot=2 * pos + dst.slot % 2)
+                    elif r == d:
+                        dst = src
+                    elif not self.reverse:
+                        dst = View(d, self.arrival(d, i), 0)
+                    else:
+                        dst = View(r, 2 * self.pairs + i, 0)
                     yield kind, part, src, dst, r, s
 
 
